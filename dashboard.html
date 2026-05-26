@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Відкрита Оперативна Мапа ДСНС — 100% Робоча</title>
+    
+    <!-- Надійні та безкоштовні CDN-посилання на ядро карти Leaflet -->
+    <link rel="stylesheet" href="https://unpkg.com" />
+    <script src="https://unpkg.com"></script>
+    
+    <!-- Легка бібліотека для читання Excel-файлів у браузері -->
+    <script src="https://jsdelivr.net"></script>
+
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'Segoe UI', -apple-system, sans-serif;
+        }
+
+        body {
+            background-color: #0f172a; /* Темний інтерфейс ДСНС */
+            color: #f8fafc;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        .map-box {
+            width: 100%;
+            max-width: 1100px;
+            background-color: #1e293b;
+            border-radius: 12px;
+            padding: 20px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+            border: 1px solid #334155;
+        }
+
+        .map-container {
+            position: relative;
+            width: 100%;
+            height: 500px;
+            border-radius: 8px;
+            overflow: hidden;
+            border: 1px solid #475569;
+        }
+
+        #open-dsns-map {
+            width: 100%;
+            height: 100%;
+        }
+
+        .map-overlay-status {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            background: rgba(15, 23, 42, 0.9);
+            color: #ffffff;
+            padding: 8px 14px;
+            border-radius: 6px;
+            font-family: monospace;
+            font-size: 12px;
+            font-weight: 600;
+            z-index: 1000;
+            border: 1px solid #334155;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="map-box">
+        <h2 style="color: #ffffff; margin-bottom: 15px; font-family: 'Segoe UI', sans-serif; font-size: 20px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">
+            🗺️ ОПЕРАТИВНА МАПА | РЕГІОНАЛЬНИЙ ЦЕНТР УПРАВЛІННЯ
+        </h2>
+
+        <div class="map-container">
+            <div id="open-dsns-map"></div>
+            <div class="map-overlay-status" id="statusPanel">Зчитування локального файлу...</div>
+        </div>
+    </div>
+
+    <script>
+        // =========================================================================
+        // ⚙️ НАЛАШТУВАННЯ СИНХРОНІЗАЦІЇ З ЛОКАЛЬНИМ EXCEL ФАЙЛОМ
+        // =========================================================================
+        
+        // 1. Вкажіть точну назву вашого скачаного Excel-файлу
+        const localExcelFileName = "data.xlsx"; 
+        
+        // 2. Вкажіть точні назви аркушів, які потрібно прочитати та відобразити одночасно
+        const targetSheets = ["Пожежі", "Надзвичайні події", "ВНП", "Бойові дії"]; 
+        
+        // =========================================================================
+
+        // Ініціалізація карти (Початковий центр — Суми)
+        const map = L.map('open-dsns-map').setView([50.9077, 34.7981], 9);
+
+        // Стабільна безкоштовна картографічна підложка OpenStreetMap
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; OpenStreetMap'
+        }).addTo(map);
+
+        const statusPanel = document.getElementById('statusPanel');
+        let currentMarkers = [];
+
+        // Головна функція завантаження та парсингу локального файлу
+        function loadDsnsLocalExcel() {
+            statusPanel.innerHTML = "⏳ Зчитування координат...";
+
+            // Завантажуємо файл, який лежить поруч із кодом сайту
+            fetch(localExcelFileName)
+                .then(res => {
+                    if (!res.ok) throw new Error("Файл не знайдено або запуск йде не через сервер");
+                    return res.arrayBuffer();
+                })
+                .then(buffer => {
+                    const data = new Uint8Array(buffer);
+                    const workbook = XLSX.read(data, { type: 'array' });
+                    
+                    // Очищаємо старі маркери, якщо вони були
+                    currentMarkers.forEach(m => map.removeLayer(m));
+                    currentMarkers = [];
+                    
+                    const boundsArray = [];
+                    let pointsCounter = 0;
+
+                    // Перебираємо тільки ті аркуші, які вказані в налаштуваннях targetSheets
+                    targetSheets.forEach(sheetName => {
+                        if (workbook.Sheets[sheetName]) {
+                            const worksheet = workbook.Sheets[sheetName];
+                            const jsonData = XLSX.utils.sheet_to_json(worksheet);
+
+                            jsonData.forEach(row => {
+                                // Назви стовпців у кожному з вказаних аркушів мають бути: Широта, Довгота, Подія, Опис
+                                const lat = parseFloat(row['Широта']);
+                                const lng = parseFloat(row['Довгота']);
+                                const eventName = row['Подія'] || 'Оперативна подія';
+                                const desc = row['Опис'] || 'Інформація відсутня';
+
+                                if (!isNaN(lat) && !isNaN(lng)) {
+                                    // Створюємо надійну круглу векторну точку (CircleMarker)
+                                    const marker = L.circleMarker([lat, lng], {
+                                        radius: 10,           
+                                        fillColor: "#dc2626", 
+                                        color: "#ffffff",     
+                                        weight: 2,
+                                        opacity: 1,
+                                        fillOpacity: 0.85
+                                    }).addTo(map);
+
+                                    marker.bindPopup(`
+                                        <div style="color: #0f172a; font-family: sans-serif; font-size: 13px; line-height: 1.4; min-width: 200px;">
+                                            <strong style="color: #dc2626; display: block; margin-bottom: 4px; font-size: 14px;">${eventName}</strong>
+                                            <span style="color: #64748b; font-size: 11px; font-weight: bold; display: block; margin-bottom: 4px;">📂 Джерело: аркуш "${sheetName}"</span>
+                                            <p style="margin: 0 0 6px 0; color: #334155;">${desc}</p>
+                                            <small style="color: #64748b; font-weight: 600; display: block; border-top: 1px solid #e2e8f0; padding-top: 4px;">
+                                                📍 Координати: ${lat}, ${lng}
+                                            </small>
+                                        </div>
+                                    `);
+
+                                    currentMarkers.push(marker);
+                                    boundsArray.push([lat, lng]);
+                                    pointsCounter++;
+                                }
+                            });
+                        }
+                    });
+
+                    // Автоматично масштабуємо карту під завантажені координати
+                    if (boundsArray.length > 0) {
+                        map.fitBounds(boundsArray, { padding: [40, 40] });
+                        statusPanel.innerHTML = `🟢 Синхронізовано подій: ${pointsCounter} (Аркушів: ${targetSheets.length})`;
+                    } else {
+                        statusPanel.innerHTML = "⚠️ Координати в зазначених аркушах не знайдені";
+                    }
+                })
+                .catch(err => {
+                    statusPanel.innerHTML = "❌ Збій! Перевірте назву файлу або запустіть код через Live Server.";
+                    console.error(err);
+                });
+        }
+
+        // Запуск автоматичної синхронізації при відкритті сторінки
+        loadDsnsLocalExcel();
+    </script>
+
+</body>
+</html>
